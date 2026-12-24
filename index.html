@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Harbor Drift: Booth Sprint — 75-second event mini game</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #0a1620; height: 100%; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { width: min(100vw, calc(100vh * 16 / 9)); height: auto; display: block; touch-action: none; }
+</style>
+</head>
+<body>
+<canvas id="game" width="1280" height="720"></canvas>
+<script src="track.js"></script>
+<script src="kart.js"></script>
+<script src="ai.js"></script>
+<script src="audio.js"></script>
+<script src="booth.js"></script>
+<script>
+'use strict';
+// Browser shell: keys/touch -> BOOTH.step, fixed-step simulation, canvas draw.
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const storage = {
+  get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* private mode */ } }
+};
+const g = BOOTH.create({ storage });
+window.__booth = g; // diagnostics / demo-capture handle
+const keys = {};
+let launchEdge = false, anyEdge = false;
+
+addEventListener('keydown', e => {
+  if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space'].includes(e.code)) e.preventDefault();
+  if (e.repeat) return;
+  keys[e.code] = true; anyEdge = true;
+  if (HD.audio) HD.audio.ensure();
+  // name entry first: R and M are letters here, not reset/mute
+  if (g.state === 'results' && !g.saved) {
+    if (/^Key[A-Z]$/.test(e.code) && g.nameEntry.length < 3) g.nameEntry += e.code.slice(3);
+    else if (e.code === 'Backspace') g.nameEntry = g.nameEntry.slice(0, -1);
+    else if (e.code === 'Enter') BOOTH.confirmName(g, Date.now());
+    else if (e.code === 'Escape') BOOTH.toAttract(g);
+    return;
+  }
+  if (e.code === 'KeyM') { g.muted = !g.muted; if (HD.audio) HD.audio.muted = g.muted; }
+  if (e.code === 'KeyR') { BOOTH.toAttract(g); return; }
+  if (g.state === 'results' && g.saved && e.code === 'Enter') { BOOTH.startRun(g); return; }
+  if (g.state === 'attract' && (e.code === 'Enter' || e.code === 'Space')) { BOOTH.startRun(g); return; }
+  if (g.state === 'lights' && (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW')) launchEdge = true;
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+
+// Touch: left/right half steers, tap launches / starts.
+let touchSteer = 0;
+canvas.addEventListener('touchstart', e => {
+  e.preventDefault(); if (HD.audio) HD.audio.ensure(); anyEdge = true;
+  const t = e.touches[0], r = canvas.getBoundingClientRect();
+  touchSteer = (t.clientX - r.left) < r.width / 2 ? -1 : 1;
+  if (g.state === 'attract') BOOTH.startRun(g);
+  else if (g.state === 'lights') launchEdge = true;
+  else if (g.state === 'results') { if (!g.saved) BOOTH.confirmName(g, Date.now()); else BOOTH.startRun(g); }
+}, { passive: false });
+canvas.addEventListener('touchend', e => { e.preventDefault(); touchSteer = 0; }, { passive: false });
+
+function soundEvents() {
+  for (const ev of g.events.splice(0)) {
+    if (!HD.audio || g.muted) continue;
+    if (ev === 'ring') HD.audio.coin(g.combo);
+    else if (ev === 'overtake') HD.audio.pickup();
+    else if (ev === 'launch') HD.audio.count(true);
+    else if (ev === 'falseStart') HD.audio.spin();
+    else if (ev === 'finish') HD.audio.star();
+    else if (ev === 'saved') HD.audio.menuPick();
+    else if (ev === 'tick') HD.audio.count(false);
+  }
+}
+
+let last = performance.now(), acc = 0;
+function frame(now) {
+  acc += Math.min(0.1, (now - last) / 1000); last = now;
+  const dt = 1 / 60;
+  while (acc >= dt) {
+    const steer = ((keys.ArrowRight || keys.KeyD) ? 1 : 0) - ((keys.ArrowLeft || keys.KeyA) ? 1 : 0) + touchSteer;
+    BOOTH.step(g, {
+      steer: Math.max(-1, Math.min(1, steer)),
+      drift: !!(keys.Space || keys.ShiftLeft),
+      launch: launchEdge,
+      any: anyEdge || steer !== 0
+    }, dt);
+    launchEdge = false; anyEdge = false; acc -= dt;
+  }
+  soundEvents();
+  if (HD.audio && HD.audio.ctx) {
+    HD.audio.music(g.state === 'racing' || g.state === 'lights');
+    if (g.state === 'racing') HD.audio.engine(Math.min(1, Math.abs(g.karts[0].speed) / 520), g.karts[0].boost > 0);
+    else HD.audio.engineOff();
+  }
+  BOOTH.draw(ctx, g, canvas.width, canvas.height);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
